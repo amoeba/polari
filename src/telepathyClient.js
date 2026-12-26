@@ -13,6 +13,7 @@ import Tracker from 'gi://Tracker';
 import AccountsMonitor from './accountsMonitor.js';
 import RoomManager from './roomManager.js';
 import UserStatusMonitor from './userTracker.js';
+import ReplayFilter from './replayFilter.js';
 import * as Utils from './utils.js';
 
 Gio._promisify(Gio.DBusConnection.prototype, 'call');
@@ -27,6 +28,7 @@ Gio._promisify(Tracker.Batch.prototype, 'execute_async');
 
 const SHELL_CLIENT_PREFIX = 'org.freedesktop.Telepathy.Client.GnomeShell';
 const DEFAULT_GRAPH = 'polari:irc';
+const MISSED_MESSAGES_DELAY = 3; // in seconds
 
 const SASLAuthenticationIface = `
 <node>
@@ -153,6 +155,8 @@ class TelepathyClient extends Tp.BaseClient {
         this._shellHandlesPrivateChats = false;
         this._monitorShellClient();
         this._queuedMessages = [];
+        this._missedMessages = new Map();
+        this._replayFilter = ReplayFilter.getDefault();
         this._initStore().catch(logError);
     }
 
@@ -605,6 +609,19 @@ class TelepathyClient extends Tp.BaseClient {
 
     vfunc_observe_channels(...args) {
         const [account_, connection, channels, op_, requests_, context] = args;
+
+        if (!this._replayFilter.isReady) {
+            // Messages stay pending until we start handling the channel
+            context.delay();
+            this._replayFilter.ready.then(
+                () => this._observeChannels(context, connection, channels));
+            return;
+        }
+
+        this._observeChannels(context, connection, channels);
+    }
+
+    _observeChannels(context, connection, channels) {
         this._processRequest(context, connection, channels, channel => {
             if (this._isAuthChannel(channel))
                 return;
@@ -740,10 +757,16 @@ class TelepathyClient extends Tp.BaseClient {
     }
 
     _onMessageSent(channel, msg) {
+        this._replayFilter.addSent(channel, msg);
         this._logMessage(msg, channel);
     }
 
     _onMessageReceived(channel, msg) {
+        if (this._replayFilter.isKnown(channel, msg)) {
+            this._replayFilter.acknowledge(channel, msg);
+            return;
+        }
+
         this._logMessage(msg, channel);
 
         const [id] = msg.get_pending_message_id();
@@ -778,12 +801,65 @@ class TelepathyClient extends Tp.BaseClient {
         }
 
         const notification = this._createNotification(room, summary, text);
-        this._app.send_notification(this._getPendingNotificationID(room, id), notification);
+
+        if (ReplayFilter.isPlayback(text))
+            this._addMissedMessage(room, id, notification);
+        else
+            this._app.send_notification(this._getPendingNotificationID(room, id), notification);
+    }
+
+    _getMissedNotificationID(room) {
+        return `missed-messages-${room.id}`;
+    }
+
+    _addMissedMessage(room, id, notification) {
+        // Bouncers send all missed messages at once,
+        // so only show a single notification for them
+        if (!this._missedMessages.has(room.id))
+            this._missedMessages.set(room.id, {ids: new Set(), timeoutId: 0});
+
+        const missed = this._missedMessages.get(room.id);
+        missed.ids.add(id);
+        missed.notification = notification;
+
+        if (missed.timeoutId)
+            GLib.source_remove(missed.timeoutId);
+        missed.timeoutId = GLib.timeout_add_seconds(
+            GLib.PRIORITY_DEFAULT, MISSED_MESSAGES_DELAY, () => {
+                missed.timeoutId = 0;
+                this._notifyMissedMessages(room, missed);
+                return GLib.SOURCE_REMOVE;
+            });
+    }
+
+    _notifyMissedMessages(room, missed) {
+        const n = missed.ids.size;
+        let {notification} = missed;
+
+        if (n > 1) {
+            const text = room.type === Tp.HandleType.CONTACT
+                ? ngettext('%d missed message', '%d missed messages', n)
+                : ngettext('%d missed mention', '%d missed mentions', n);
+            notification = this._createNotification(
+                room, room.display_name, vprintf(text, n));
+        }
+        this._app.send_notification(this._getMissedNotificationID(room), notification);
+    }
+
+    _removeMissedMessage(room, id) {
+        const missed = this._missedMessages.get(room.id);
+        if (!missed?.ids.delete(id) || missed.ids.size > 0)
+            return;
+
+        if (missed.timeoutId)
+            GLib.source_remove(missed.timeoutId);
+        this._missedMessages.delete(room.id);
+        this._app.withdraw_notification(this._getMissedNotificationID(room));
     }
 
     _onPendingMessageRemoved(channel, msg) {
         const [id, valid] = msg.get_pending_message_id();
-        if (!valid)
+        if (!valid || this._replayFilter.isKnown(channel, msg))
             return;
 
         const room = this._roomManager.lookupRoomByChannel(channel);
@@ -791,5 +867,6 @@ class TelepathyClient extends Tp.BaseClient {
             return;
 
         this._app.withdraw_notification(this._getPendingNotificationID(room, id));
+        this._removeMissedMessage(room, id);
     }
 });

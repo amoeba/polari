@@ -22,6 +22,7 @@ SPDX-FileCopyrightText: 2015 Florian Müllner <fmuellner@gnome.org>
     <file>mainWindow.js</file>
     <file>networksManager.js</file>
     <file>pasteManager.js</file>
+    <file>replayFilter.js</file>
     <file>roomList.js</file>
     <file>roomManager.js</file>
     <file>roomStack.js</file>

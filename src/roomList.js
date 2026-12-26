@@ -17,8 +17,10 @@ import AccountsMonitor from './accountsMonitor.js';
 import RoomManager from './roomManager.js';
 import UserStatusMonitor from './userTracker.js';
 import * as Logger from './logger.js';
+import ReplayFilter from './replayFilter.js';
 
 const MIN_SPINNER_TIME = 1000000;   // in microsecond
+const COUNTER_DELAY = 100; // in ms
 
 function _onPopoverVisibleChanged(popover) {
     if (popover.visible)
@@ -104,6 +106,8 @@ class RoomRow extends Gtk.ListBoxRow {
             if (connectionStatusChangedId)
                 this.account.disconnect(connectionStatusChangedId);
             this._clearConnectingTimeout();
+            if (this._updateCounterId)
+                GLib.source_remove(this._updateCounterId);
         });
 
         this._updateCounter();
@@ -136,7 +140,9 @@ class RoomRow extends Gtk.ListBoxRow {
         if (!this._room.channel)
             return [0, 0];
 
-        const pending = this._room.channel.dup_pending_messages();
+        const replayFilter = ReplayFilter.getDefault();
+        const pending = this._room.channel.dup_pending_messages().filter(
+            m => !replayFilter.isKnown(this._room.channel, m));
         const nPending = pending.length;
 
         if (this.muted)
@@ -185,6 +191,15 @@ class RoomRow extends Gtk.ListBoxRow {
         this._updateCounter();
     }
 
+    _queueUpdateCounter() {
+        // Avoid going through all pending messages for every single one
+        // when receiving a lot of messages at once
+        this._updateCounterId ||= GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, COUNTER_DELAY, () => {
+            this._updateCounterId = 0;
+            this._updateCounter();
+        });
+    }
+
     _updateCounter() {
         if (this._searchMode) {
             this._counter.label = this._matches > 99
@@ -215,7 +230,7 @@ class RoomRow extends Gtk.ListBoxRow {
         for (const signal of ['message-received', 'pending-message-removed']) {
             this._channelSignals.push(
                 this._room.channel.connect(signal,
-                    this._updateCounter.bind(this)));
+                    this._queueUpdateCounter.bind(this)));
         }
         this._updateCounter();
     }

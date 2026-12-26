@@ -17,6 +17,7 @@ import Tp from 'gi://TelepathyGLib';
 
 import {DropTargetIface} from './pasteManager.js';
 import {LogWalker} from './logger.js';
+import ReplayFilter from './replayFilter.js';
 import {UserPopover} from './userList.js';
 import UserStatusMonitor from './userTracker.js';
 import URLPreview from './urlPreview.js';
@@ -418,6 +419,7 @@ class ChatView extends Gtk.ScrolledWindow {
         });
         this._updateMaxNickChars(this._room.account.nickname.length);
 
+        this._replayFilter = ReplayFilter.getDefault();
         this._logWalker = new LogWalker(this._room);
         // Start with a date in the slight future
         this._oldestMessageTime = GLib.DateTime.new_now_utc().add_days(1);
@@ -943,7 +945,8 @@ class ChatView extends Gtk.ScrolledWindow {
 
         this._needsIndicator = true;
 
-        const pending = this._channel.dup_pending_messages();
+        const pending = this._channel.dup_pending_messages().filter(
+            p => !this._replayFilter.isKnown(this._channel, p));
         if (pending.length === 0)
             return;
 
@@ -1013,7 +1016,8 @@ class ChatView extends Gtk.ScrolledWindow {
             this._channelSignals.push(this._channel.connect(signal.name, signal.handler));
         });
 
-        const pending = this._channel.dup_pending_messages();
+        const pending = this._channel.dup_pending_messages().filter(
+            p => !this._replayFilter.isKnown(this._channel, p));
         this._initialPending = pending.map(p => this._createMessage(p));
     }
 
@@ -1060,6 +1064,9 @@ class ChatView extends Gtk.ScrolledWindow {
     }
 
     _onMessageReceived(channel, tpMessage) {
+        if (this._replayFilter.isKnown(channel, tpMessage))
+            return;
+
         this._insertTpMessage(tpMessage);
         this._resetStatusCompressed();
         const nick = tpMessage.sender.alias;
