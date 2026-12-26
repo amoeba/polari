@@ -590,9 +590,15 @@ class ChatView extends Gtk.ScrolledWindow {
     }
 
     async _getLogEvents(date, num) {
+        let events = [];
         try {
-            const events = await this._logWalker.getEvents(date, num);
+            events = await this._logWalker.getEvents(date, num);
+        } catch (e) {
+            // Carry on without logs, so that pending messages are still shown
+            console.debug(e);
+        }
 
+        try {
             this._hideLoadingIndicator();
             this._fetchingBacklog = false;
 
@@ -634,7 +640,7 @@ class ChatView extends Gtk.ScrolledWindow {
 
         const numLogs = logs.length;
         let pos;
-        for (pos = numLogs - pending.length; pos < numLogs; pos++) {
+        for (pos = Math.max(numLogs - pending.length, 0); pos < numLogs; pos++) {
             if (logs[pos].get_sender() === firstPending.get_sender() &&
                 logs[pos].get_text() === firstPending.get_text() &&
                 logs[pos].is_action() === firstPending.is_action() &&
@@ -650,6 +656,9 @@ class ChatView extends Gtk.ScrolledWindow {
         const numInitialPending = this._initialPending.length;
         if (numInitialPending)
             this._appendInitialPending(pending);
+
+        if (pending.length === 0)
+            return;
 
         const indicatorIndex = pending.length - numInitialPending;
 
