@@ -29,6 +29,22 @@ const SECRET_SCHEMA_IDENTIFY = new Secret.Schema(
     Secret.SchemaFlags.NONE,
     {'account-id': Secret.SchemaAttributeType.STRING});
 
+// libsecret's file backend (used in flatpak) takes a blocking lock on the
+// keyring for each operation, so overlapping calls deadlock the main thread
+let _lastSecretCall = Promise.resolve();
+
+/**
+ * Run a keyring operation after all previous ones have completed
+ *
+ * @param {Function} func - function that starts the operation
+ * @returns {Promise} - the result of the operation
+ */
+function _queueSecretCall(func) {
+    const call = _lastSecretCall.then(func);
+    _lastSecretCall = call.catch(() => {});
+    return call;
+}
+
 const GPASTE_BASEURL = 'https://paste.gnome.org/';
 
 // Silly paste.gnome.org limitation:
@@ -155,7 +171,8 @@ async function _storePassword(schema, label, account, password) {
     const attr = {'account-id': account.get_path_suffix()};
     const coll = Secret.COLLECTION_DEFAULT;
     try {
-        await Secret.password_store(schema, attr, coll, label, password, null);
+        await _queueSecretCall(
+            () => Secret.password_store(schema, attr, coll, label, password, null));
     } catch (e) {
         const name = account.display_name;
         console.warn(`Failed to store password for account ${name}`);
@@ -186,7 +203,8 @@ async function _lookupPassword(schema, account) {
     const attr = {'account-id': account.get_path_suffix()};
     let password = null;
     try {
-        password = await Secret.password_lookup(schema, attr, null);
+        password = await _queueSecretCall(
+            () => Secret.password_lookup(schema, attr, null));
     } catch (e) {
         const name = account.display_name;
         console.warn(`Failed to lookup password for account ${name}`);
@@ -216,7 +234,8 @@ export function clearIdentifyPassword(account) {
 async function _clearPassword(schema, account) {
     const attr = {'account-id': account.get_path_suffix()};
     try {
-        await Secret.password_clear(schema, attr, null);
+        await _queueSecretCall(
+            () => Secret.password_clear(schema, attr, null));
     } catch (e) {
         const name = account.display_name;
         console.warn(`Failed to clear password for account ${name}`);
