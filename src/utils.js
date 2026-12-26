@@ -614,29 +614,38 @@ export function formatDateTime(date) {
 /**
  * @returns {Tracker.SparqlConnection}
  */
-export async function getSparqlStore() {
-    await _sparqlStorePromise;
-
-    if (_sparqlStore)
-        return _sparqlStore;
-
-    const {promise, resolve} = Promise.withResolvers();
-    _sparqlStorePromise = promise;
-
+async function _openSparqlStore() {
     const path = GLib.build_filenamev(
         [GLib.get_user_data_dir(), 'polari', 'chatlogs.v1']);
     const dir = Gio.File.new_for_path(path);
     const ontology = Gio.File.new_for_uri(
         'resource:///org/gnome/Polari/ontologies/');
-
-    _sparqlStore = await Tracker.SparqlConnection.new_async(
+    const flags =
         Tracker.SparqlConnectionFlags.FTS_ENABLE_STEMMER |
-        Tracker.SparqlConnectionFlags.FTS_ENABLE_UNACCENT,
-        dir, ontology, null);
+        Tracker.SparqlConnectionFlags.FTS_ENABLE_UNACCENT;
 
-    resolve();
+    try {
+        _sparqlStore = await Tracker.SparqlConnection.new_async(
+            flags, dir, ontology, null);
+    } catch (e) {
+        // Chats wait for their logs, so they need a working store to load
+        console.warn(`Failed to open chat logs, history will not be saved: ${e.message}`);
+        _sparqlStore = await Tracker.SparqlConnection.new_async(
+            flags, null, ontology, null);
+    }
 
     return _sparqlStore;
+}
+
+/**
+ * Get the shared store, opening it on the first call
+ *
+ * @returns {Promise<Tracker.SparqlConnection>}
+ */
+export function getSparqlStore() {
+    // Set synchronously, so concurrent callers never open the store twice
+    _sparqlStorePromise ??= _openSparqlStore();
+    return _sparqlStorePromise;
 }
 
 /**
