@@ -163,7 +163,7 @@ class TelepathyClient extends Tp.BaseClient {
         if (this._queuedMessages?.length > 0) {
             const batch = this._store.create_batch();
 
-            for (const msg in this._queuedMessages.splice(0))
+            for (const msg of this._queuedMessages.splice(0))
                 batch.add_resource(DEFAULT_GRAPH, msg);
 
             try {
