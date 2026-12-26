@@ -157,21 +157,23 @@ export function needsOnetimeAction(name) {
 /**
  * @param {Tp.Account} account - the account
  * @param {string} password - the password
+ * @returns {Promise} - resolves when the password has been stored
  * @throws
  */
 export function storeAccountPassword(account, password) {
     const label = vprintf(_('Polari server password for %s'), account.display_name);
-    _storePassword(SECRET_SCHEMA_ACCOUNT, label, account, password);
+    return _storePassword(SECRET_SCHEMA_ACCOUNT, label, account, password);
 }
 
 /**
  * @param {Tp.Account} account - the account
  * @param {string} password - the password
+ * @returns {Promise} - resolves when the password has been stored
  * @throws
  */
 export function storeIdentifyPassword(account, password) {
     const label = vprintf(_('Polari NickServ password for %s'), account.display_name);
-    _storePassword(SECRET_SCHEMA_IDENTIFY, label, account, password);
+    return _storePassword(SECRET_SCHEMA_IDENTIFY, label, account, password);
 }
 
 /**

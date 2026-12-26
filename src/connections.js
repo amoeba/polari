@@ -18,7 +18,10 @@ import AccountsMonitor from './accountsMonitor.js';
 import NetworksManager from './networksManager.js';
 import * as Utils from './utils.js';
 
+Gio._promisify(Tp.Account.prototype, 'reconnect_async');
+Gio._promisify(Tp.Account.prototype, 'request_presence_async');
 Gio._promisify(Tp.Account.prototype, 'set_display_name_async');
+Gio._promisify(Tp.Account.prototype, 'set_enabled_async');
 Gio._promisify(Tp.Account.prototype, 'update_parameters_vardict_async');
 Gio._promisify(Tp.AccountRequest.prototype, 'create_account_async');
 
@@ -261,6 +264,8 @@ class ConnectionDetails extends Adw.PreferencesPage {
         'serverRow',
         'nickRow',
         'realnameRow',
+        'usernameRow',
+        'passwordRow',
         'sslRow',
     ];
 
@@ -295,6 +300,7 @@ class ConnectionDetails extends Adw.PreferencesPage {
 
         const rows = [
             this._nameRow, this._serverRow, this._nickRow, this._realnameRow,
+            this._usernameRow, this._passwordRow,
         ];
         for (const row of rows) {
             row.connect('changed', this._onCanConfirmChanged.bind(this));
@@ -348,6 +354,8 @@ class ConnectionDetails extends Adw.PreferencesPage {
             name: nameText.length ? nameText : server,
             server,
             account: this._nickRow.text.trim(),
+            username: this._usernameRow.text.trim() || this._nickRow.text.trim(),
+            password: this._passwordRow.text,
         };
 
         if (this._realnameRow.text)
@@ -367,12 +375,15 @@ class ConnectionDetails extends Adw.PreferencesPage {
         this._savedServer = '';
         this._savedNick = GLib.get_user_name();
         this._savedRealname = '';
+        this._savedUsername = '';
         this._savedSSL = false;
 
         this._nameRow.text = this._savedName;
         this._serverRow.text = this._savedServer;
         this._nickRow.text = this._savedNick;
         this._realnameRow.text = this._savedRealname;
+        this._usernameRow.text = this._savedUsername;
+        this._passwordRow.text = '';
         this._sslRow.active = this._savedSSL;
 
         if (this._serverRow.visible)
@@ -394,6 +405,8 @@ class ConnectionDetails extends Adw.PreferencesPage {
         this._savedServer = params.server || '';
         this._savedNick = params.account || '';
         this._savedRealname = params.fullname || '';
+        this._savedUsername = params.username && params.username !== params.account
+            ? params.username : '';
 
         if (port !== defaultPort)
             this._savedServer += `:${port}`;
@@ -404,6 +417,7 @@ class ConnectionDetails extends Adw.PreferencesPage {
         this._serverRow.text = this._savedServer;
         this._nickRow.text = this._savedNick;
         this._realnameRow.text = this._savedRealname;
+        this._usernameRow.text = this._savedUsername;
         this._nameRow.text = this._savedName;
         this._sslRow.active = this._savedSSL;
     }
@@ -413,10 +427,15 @@ class ConnectionDetails extends Adw.PreferencesPage {
                             this._serverRow.text !== this._savedServer ||
                             this._nickRow.text !== this._savedNick ||
                             this._realnameRow.text !== this._savedRealname ||
+                            this._usernameRow.text !== this._savedUsername ||
+                            this._passwordRow.text.length > 0 ||
                             this._sslRow.active !== this._savedSSL;
+        // telepathy-idle rejects usernames with these characters
+        const usernameValid = !/[\s@]/.test(this._usernameRow.text.trim());
 
         return this._serverRow.text.length > 0 &&
                this._nickRow.text.length > 0 &&
+               usernameValid &&
                paramsChanged;
     }
 
@@ -452,7 +471,8 @@ class ConnectionDetails extends Adw.PreferencesPage {
             protocol: 'irc',
             display_name: params.name,
         });
-        req.set_enabled(true);
+        // Don't connect before the password has been stored
+        req.set_enabled(!params.password);
 
         const [details] = this._detailsFromParams(params, {});
 
@@ -465,6 +485,17 @@ class ConnectionDetails extends Adw.PreferencesPage {
         Utils.clearIdentifyPassword(account);
 
         this.emit('account-created', account);
+
+        if (!params.password)
+            return;
+
+        try {
+            await Utils.storeAccountPassword(account, params.password);
+        } finally {
+            await account.set_enabled_async(true);
+            await account.request_presence_async(
+                Tp.ConnectionPresenceType.AVAILABLE, 'available', '');
+        }
     }
 
     async _updateAccount() {
@@ -478,12 +509,19 @@ class ConnectionDetails extends Adw.PreferencesPage {
             account.update_parameters_vardict_async(vardict, removed),
             account.set_display_name_async(params.name),
         ]);
+
+        if (!params.password)
+            return;
+
+        await Utils.storeAccountPassword(account, params.password);
+        if (account.enabled)
+            await account.reconnect_async();
     }
 
     _detailsFromParams(params, oldDetails) {
         const details = {
             account: GLib.Variant.new('s', params.account),
-            username: GLib.Variant.new('s', params.account),
+            username: GLib.Variant.new('s', params.username),
             server: GLib.Variant.new('s', params.server),
         };
 
@@ -493,6 +531,10 @@ class ConnectionDetails extends Adw.PreferencesPage {
             details.fullname = GLib.Variant.new('s', params.fullname);
         if (params.use_ssl)
             details['use-ssl'] = GLib.Variant.new('b', params.use_ssl);
+        if (params.password)
+            details['password-prompt'] = GLib.Variant.new('b', true);
+        else if (oldDetails['password-prompt'])
+            details['password-prompt'] = oldDetails['password-prompt'];
 
         const removed = Object.keys(oldDetails).filter(p => details[p] === undefined);
 
