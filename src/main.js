@@ -40,4 +40,4 @@ const application = new Application();
 if (GLib.getenv('POLARI_PERSIST'))
     application.hold();
 application.run([programInvocationName, ...programArgs]);
-await Utils.getSparqlStore().close();
+Utils.closeSparqlStore();

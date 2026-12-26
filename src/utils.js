@@ -638,3 +638,13 @@ export async function getSparqlStore() {
 
     return _sparqlStore;
 }
+
+/**
+ * Close the store if it was opened
+ *
+ * This must not open the store itself: Remote instances exit right away, and
+ * would otherwise race with the primary instance to set up the database.
+ */
+export function closeSparqlStore() {
+    _sparqlStore?.close();
+}
