@@ -17,17 +17,24 @@ import Tracker from 'gi://Tracker';
 Gio._promisify(Secret, 'password_store');
 Gio._promisify(Secret, 'password_lookup');
 Gio._promisify(Secret, 'password_clear');
+Gio._promisify(Secret, 'password_search');
 Gio._promisify(Soup.Session.prototype, 'send_and_read_async');
 Gio._promisify(Tracker.SparqlConnection, 'new_async');
 
+// The schema name alone does not tell the passwords apart, as it is ignored
+// by libsecret's file backend; use an explicit attribute for that
+const SECRET_ATTRIBUTES = {
+    'account-id': Secret.SchemaAttributeType.STRING,
+    'password-type': Secret.SchemaAttributeType.STRING,
+};
 const SECRET_SCHEMA_ACCOUNT = new Secret.Schema(
     'org.gnome.Polari.Account',
     Secret.SchemaFlags.NONE,
-    {'account-id': Secret.SchemaAttributeType.STRING});
+    SECRET_ATTRIBUTES);
 const SECRET_SCHEMA_IDENTIFY = new Secret.Schema(
     'org.gnome.Polari.Identify',
     Secret.SchemaFlags.NONE,
-    {'account-id': Secret.SchemaAttributeType.STRING});
+    SECRET_ATTRIBUTES);
 
 // libsecret's file backend (used in flatpak) takes a blocking lock on the
 // keyring for each operation, so overlapping calls deadlock the main thread
@@ -167,8 +174,43 @@ export function storeIdentifyPassword(account, password) {
     _storePassword(SECRET_SCHEMA_IDENTIFY, label, account, password);
 }
 
-async function _storePassword(schema, label, account, password) {
+/**
+ * @param {Secret.Schema} schema - the schema
+ * @param {Tp.Account} account - the account
+ * @returns {object} - attributes that identify the password
+ */
+function _getSecretAttributes(schema, account) {
+    return {
+        'account-id': account.get_path_suffix(),
+        'password-type': schema === SECRET_SCHEMA_IDENTIFY ? 'identify' : 'server',
+    };
+}
+
+/**
+ * Look up a password that was stored without a password-type attribute
+ *
+ * Items in libsecret's file backend don't record their schema, so it is
+ * impossible to know which password they contain. Ignore those rather than
+ * risk sending the server password to NickServ.
+ *
+ * @param {Secret.Schema} schema - the schema
+ * @param {Tp.Account} account - the account
+ * @returns {string|null} - the password
+ */
+async function _lookupLegacyPassword(schema, account) {
     const attr = {'account-id': account.get_path_suffix()};
+    const flags = Secret.SearchFlags.ALL | Secret.SearchFlags.UNLOCK;
+    const items = await Secret.password_search(schema, attr, flags, null);
+    const isLegacy = items.some(item => {
+        const itemAttr = item.get_attributes();
+        return itemAttr['xdg:schema'] === schema.name &&
+               !itemAttr['password-type'];
+    });
+    return isLegacy ? Secret.password_lookup(schema, attr, null) : null;
+}
+
+async function _storePassword(schema, label, account, password) {
+    const attr = _getSecretAttributes(schema, account);
     const coll = Secret.COLLECTION_DEFAULT;
     try {
         await _queueSecretCall(
@@ -200,11 +242,13 @@ export function lookupIdentifyPassword(account) {
 }
 
 async function _lookupPassword(schema, account) {
-    const attr = {'account-id': account.get_path_suffix()};
+    const attr = _getSecretAttributes(schema, account);
     let password = null;
     try {
-        password = await _queueSecretCall(
-            () => Secret.password_lookup(schema, attr, null));
+        password = await _queueSecretCall(async () => {
+            return await Secret.password_lookup(schema, attr, null) ??
+                _lookupLegacyPassword(schema, account);
+        });
     } catch (e) {
         const name = account.display_name;
         console.warn(`Failed to lookup password for account ${name}`);
@@ -232,6 +276,8 @@ export function clearIdentifyPassword(account) {
 }
 
 async function _clearPassword(schema, account) {
+    // Leave out the type to include passwords stored without it; with the
+    // file backend, this clears all passwords of the account
     const attr = {'account-id': account.get_path_suffix()};
     try {
         await _queueSecretCall(
