@@ -12,6 +12,7 @@ const Signals = imports.signals;
 import NetworksManager from './networksManager.js';
 
 Gio._promisify(Tp.AccountManager.prototype, 'prepare_async');
+Gio._promisify(Tp.Account.prototype, 'reconnect_async');
 Gio._promisify(Tp.Account.prototype, 'request_presence_async');
 
 export default class AccountsMonitor {
@@ -289,6 +290,21 @@ class PolariAccount extends Tp.Account {
 
         this._visible = value;
         this.notify('visible');
+    }
+
+    /**
+     * Reconnect the account, or connect it if it is offline
+     *
+     * Mission Control resets the requested presence when a connection fails,
+     * and ignores requests to reconnect accounts that should be offline.
+     */
+    async reconnect() {
+        if (this.requested_presence_type === Tp.ConnectionPresenceType.OFFLINE) {
+            await this.request_presence_async(
+                Tp.ConnectionPresenceType.AVAILABLE, 'available', '');
+        } else {
+            await this.reconnect_async();
+        }
     }
 
     getConnectionParams() {

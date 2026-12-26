@@ -18,8 +18,6 @@ import AccountsMonitor from './accountsMonitor.js';
 import NetworksManager from './networksManager.js';
 import * as Utils from './utils.js';
 
-Gio._promisify(Tp.Account.prototype, 'reconnect_async');
-Gio._promisify(Tp.Account.prototype, 'request_presence_async');
 Gio._promisify(Tp.Account.prototype, 'set_display_name_async');
 Gio._promisify(Tp.Account.prototype, 'set_enabled_async');
 Gio._promisify(Tp.Account.prototype, 'update_parameters_vardict_async');
@@ -422,14 +420,18 @@ class ConnectionDetails extends Adw.PreferencesPage {
         this._sslRow.active = this._savedSSL;
     }
 
+    get _loginChanged() {
+        return this._serverRow.text !== this._savedServer ||
+               this._usernameRow.text !== this._savedUsername ||
+               this._passwordRow.text.length > 0 ||
+               this._sslRow.active !== this._savedSSL;
+    }
+
     get can_confirm() {
-        const paramsChanged = this._nameRow.text !== this._savedName ||
-                            this._serverRow.text !== this._savedServer ||
+        const paramsChanged = this._loginChanged ||
+                            this._nameRow.text !== this._savedName ||
                             this._nickRow.text !== this._savedNick ||
-                            this._realnameRow.text !== this._savedRealname ||
-                            this._usernameRow.text !== this._savedUsername ||
-                            this._passwordRow.text.length > 0 ||
-                            this._sslRow.active !== this._savedSSL;
+                            this._realnameRow.text !== this._savedRealname;
         // telepathy-idle rejects usernames with these characters
         const usernameValid = !/[\s@]/.test(this._usernameRow.text.trim());
 
@@ -493,14 +495,14 @@ class ConnectionDetails extends Adw.PreferencesPage {
             await Utils.storeAccountPassword(account, params.password);
         } finally {
             await account.set_enabled_async(true);
-            await account.request_presence_async(
-                Tp.ConnectionPresenceType.AVAILABLE, 'available', '');
+            await account.reconnect();
         }
     }
 
     async _updateAccount() {
         const params = this._getParams();
         const account = this._account;
+        const loginChanged = this._loginChanged;
         const oldDetails = account.dup_parameters_vardict().deep_unpack();
         const [details, removed] = this._detailsFromParams(params, oldDetails);
         const vardict = GLib.Variant.new('a{sv}', details);
@@ -510,12 +512,14 @@ class ConnectionDetails extends Adw.PreferencesPage {
             account.set_display_name_async(params.name),
         ]);
 
-        if (!params.password)
-            return;
+        if (params.password)
+            await Utils.storeAccountPassword(account, params.password);
 
-        await Utils.storeAccountPassword(account, params.password);
-        if (account.enabled)
-            await account.reconnect_async();
+        // Don't interrupt a working connection unless necessary
+        const isOffline =
+            account.connection_status === Tp.ConnectionStatus.DISCONNECTED;
+        if (account.enabled && (loginChanged || isOffline))
+            await account.reconnect();
     }
 
     _detailsFromParams(params, oldDetails) {

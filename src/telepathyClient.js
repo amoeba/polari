@@ -17,7 +17,6 @@ import * as Utils from './utils.js';
 
 Gio._promisify(Gio.DBusConnection.prototype, 'call');
 Gio._promisify(Polari.Room.prototype, 'send_identify_message_async');
-Gio._promisify(Tp.Account.prototype, 'reconnect_async');
 Gio._promisify(Tp.Account.prototype, 'request_presence_async');
 Gio._promisify(Tp.Account.prototype, 'set_enabled_async');
 Gio._promisify(Tp.Account.prototype, 'update_parameters_vardict_async');
@@ -445,7 +444,7 @@ class TelepathyClient extends Tp.BaseClient {
     _onReconnectAccountActivated(action, parameter) {
         const accountPath = parameter.deep_unpack();
         const account = this._accountsMonitor.lookupAccount(accountPath);
-        account.reconnect_async();
+        account.reconnect();
     }
 
     async _onAuthenticateAccountActivated(action, parameter) {
@@ -456,7 +455,7 @@ class TelepathyClient extends Tp.BaseClient {
         const params = GLib.Variant.new('a{sv}', {'password-prompt': prompt});
         await account.update_parameters_vardict_async(params, []);
         await Utils.storeAccountPassword(account, password);
-        await account.reconnect_async();
+        await account.reconnect();
     }
 
     async _onQueryActivated(action, parameter) {
