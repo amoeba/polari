@@ -35,6 +35,7 @@ Gio._promisify(Tp.Account.prototype, 'set_nickname_async');
 Gio._promisify(Tp.Account.prototype, 'update_parameters_vardict_async');
 
 const MAX_RETRIES = 3;
+const RESTORE_NICK_DELAY = 5; // in seconds
 
 const IRC_SCHEMA_REGEX = /^(irc?:\/\/)([\da-z.-]+):?(\d+)?\/(?:%23)?([\w.+-]+)/i;
 
@@ -63,6 +64,7 @@ class Application extends Adw.Application {
 
         this._retryData = new Map();
         this._nickTrackData = new Map();
+        this._requestedNicks = new Map();
         this._demons = [];
 
         this._windowRemovedId =
@@ -126,6 +128,9 @@ class Application extends Adw.Application {
 
     // Small wrapper to mark user-requested nick changes
     async setAccountNick(account, nick) {
+        const {account: loginNick} = account.getConnectionParams();
+        this._requestedNicks.set(account.object_path, {nick, loginNick});
+
         await account.set_nickname_async(nick);
         this._untrackNominalNick(account);
     }
@@ -411,14 +416,13 @@ class Application extends Adw.Application {
         this._accountsMonitor.connect('account-status-changed',
             this._onAccountStatusChanged.bind(this));
         this._accountsMonitor.connect('account-added', (am, account) => {
-            // Reset nickname at startup
-            const accountName = this._getTrimmedAccountName(account);
-            account.set_nickname_async(accountName);
+            this._updateNickname(account);
         });
         this._accountsMonitor.connect('account-removed', (am, account) => {
             // Make sure we don't 'inject' outdated data into
             // a new account with the same ID
             this._retryData.delete(account.object_path);
+            this._requestedNicks.delete(account.object_path);
         });
 
         this.pasteManager = new PasteManager();
@@ -620,6 +624,58 @@ class Application extends Adw.Application {
         this._maybePresent(present);
     }
 
+    async _updateNickname(account) {
+        const status = account.connection_status;
+
+        try {
+            if (status === Tp.ConnectionStatus.CONNECTING) {
+                // Someone else may have changed the nick since it was requested
+                const requested = this._requestedNicks.get(account.object_path);
+                if (requested && requested.nick !== account.offlineNick)
+                    this._requestedNicks.delete(account.object_path);
+
+                await account.suspendNickname();
+            } else {
+                const connected = status === Tp.ConnectionStatus.CONNECTED;
+                if (connected)
+                    this._queueRestoreNick(account);
+
+                await account.resumeNickname(connected);
+            }
+        } catch (e) {
+            console.warn(`Failed to update nickname of account "${
+                account.display_name}": ${e.message}`);
+        }
+    }
+
+    _queueRestoreNick(account) {
+        const requested = this._requestedNicks.get(account.object_path);
+        if (!requested)
+            return;
+
+        const {connection} = account;
+
+        // Bouncers use the login nick in the welcome message and then send
+        // the real one, so wait a bit before considering the nick as final
+        GLib.timeout_add_seconds_once(GLib.PRIORITY_DEFAULT, RESTORE_NICK_DELAY, () => {
+            if (account.connection !== connection ||
+                this._requestedNicks.get(account.object_path) !== requested)
+                return;
+
+            const {nick, loginNick} = requested;
+            const {account: currentLoginNick} = account.getConnectionParams();
+            const currentNick = connection?.self_contact?.alias;
+
+            // Only restore the nick if the login reset it
+            if (currentNick === loginNick && currentLoginNick === loginNick) {
+                if (nick !== currentNick)
+                    account.set_nickname_async(nick).catch(logError);
+            } else if (currentNick !== nick) {
+                this._requestedNicks.delete(account.object_path);
+            }
+        });
+    }
+
     _trackNominalNick(account) {
         if (this._nickTrackData.has(account))
             return;
@@ -731,6 +787,8 @@ class Application extends Adw.Application {
 
     _onAccountStatusChanged(mon, account) {
         const status = account.connection_status;
+
+        this._updateNickname(account);
 
         if (status === Tp.ConnectionStatus.CONNECTING)
             return;

@@ -14,6 +14,7 @@ import NetworksManager from './networksManager.js';
 Gio._promisify(Tp.AccountManager.prototype, 'prepare_async');
 Gio._promisify(Tp.Account.prototype, 'reconnect_async');
 Gio._promisify(Tp.Account.prototype, 'request_presence_async');
+Gio._promisify(Tp.Account.prototype, 'set_nickname_async');
 
 export default class AccountsMonitor {
     static getDefault() {
@@ -254,6 +255,7 @@ class PolariAccount extends Tp.Account {
     _visible = true;
     _reachable = undefined;
     _networksManager = NetworksManager.getDefault();
+    _suspendedNick = null;
 
     constructor(params) {
         super(params);
@@ -305,6 +307,45 @@ class PolariAccount extends Tp.Account {
         } else {
             await this.reconnect_async();
         }
+    }
+
+    /**
+     * The nick to show while there is no connection
+     *
+     * @type {string}
+     */
+    get offlineNick() {
+        return this.nickname || this._suspendedNick || this.getConnectionParams().account;
+    }
+
+    /**
+     * Clear the nickname while logging in
+     *
+     * Mission Control requests the account's nickname from the server after
+     * connecting. That's wrong for bouncers, where the login doesn't affect
+     * the current nick, but later requests change it for everyone.
+     */
+    async suspendNickname() {
+        if (this._suspendedNick !== null)
+            return;
+
+        this._suspendedNick = this.nickname;
+        await this.set_nickname_async('');
+    }
+
+    /**
+     * Undo suspendNickname()
+     *
+     * @param {boolean} connected - whether the login succeeded, in which case
+     *   Mission Control already updated the nickname from the connection
+     */
+    async resumeNickname(connected) {
+        const nick = this._suspendedNick || this.getConnectionParams().account;
+        const wasSuspended = this._suspendedNick !== null;
+        this._suspendedNick = null;
+
+        if (!connected && (wasSuspended || !this.nickname))
+            await this.set_nickname_async(nick);
     }
 
     getConnectionParams() {

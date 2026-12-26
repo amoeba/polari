@@ -499,7 +499,7 @@ class EntryArea extends Gtk.Stack {
         if (channel)
             nick = channel.connection.self_contact.alias;
         else if (this._room)
-            nick = this._room.account.nickname;
+            nick = this._room.account.offlineNick;
 
         this._nickLabel.width_chars = Math.max(nick.length, this._maxNickChars);
         this._nickLabel.label = nick;

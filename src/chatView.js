@@ -415,9 +415,9 @@ class ChatView extends Gtk.ScrolledWindow {
         this._userTracker = statusMonitor.getUserTrackerForAccount(room.account);
 
         this._room.account.connect('notify::nickname', () => {
-            this._updateMaxNickChars(this._room.account.nickname.length);
+            this._updateMaxNickChars(this._room.account.offlineNick.length);
         });
-        this._updateMaxNickChars(this._room.account.nickname.length);
+        this._updateMaxNickChars(this._room.account.offlineNick.length);
 
         this._replayFilter = ReplayFilter.getDefault();
         this._logWalker = new LogWalker(this._room);
@@ -994,7 +994,7 @@ class ChatView extends Gtk.ScrolledWindow {
 
         const nick = this._channel
             ? this._channel.connection.self_contact.alias
-            : this._room.account.nickname;
+            : this._room.account.offlineNick;
         this._updateMaxNickChars(nick.length);
 
         if (!this._channel)
