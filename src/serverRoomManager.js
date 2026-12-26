@@ -21,6 +21,22 @@ Gio._promisify(Tp.RoomList.prototype, 'init_async');
 const MS_PER_IDLE = 10; // max time spend in idle
 const MS_PER_FILTER_IDLE = 5; // max time spend in idle while filtering
 
+// InspIRCd replies with a list of made-up channels when a client requests
+// the list too soon after connecting (60 seconds by default)
+const FAKE_ROOM_TOPIC = 'Fake channel for confusing spambots';
+const LIST_RETRY_TIME = 65; // in seconds
+const MAX_LIST_RETRIES = 2;
+
+/**
+ * @param {Tp.RoomInfo} roomInfo - a room info
+ * @returns {boolean} - whether the room was made up by the server
+ */
+function _isFakeRoom(roomInfo) {
+    // The server inserts a random formatting character into the topic
+    const topic = roomInfo.get_subject(null) ?? '';
+    return topic.replace(/\p{Cc}/gu, '') === FAKE_ROOM_TOPIC;
+}
+
 export default class ServerRoomManager {
     static getDefault() {
         if (!this._singleton)
@@ -45,7 +61,7 @@ export default class ServerRoomManager {
 
     getRoomInfos(account) {
         const roomList = this._roomLists.get(account);
-        if (!roomList || roomList.list.listing)
+        if (!roomList || this.isLoading(account))
             return [];
         return roomList.rooms.slice();
     }
@@ -54,50 +70,92 @@ export default class ServerRoomManager {
         const roomList = this._roomLists.get(account);
         if (!roomList)
             return account.connection_status === Tp.ConnectionStatus.CONNECTING;
-        return roomList.list.listing;
+        return roomList.list.listing || roomList.retryId > 0;
     }
 
-    async _onAccountStatusChanged(mon, account) {
-        if (account.connection_status === Tp.ConnectionStatus.CONNECTING)
+    _onAccountStatusChanged(mon, account) {
+        switch (account.connection_status) {
+        case Tp.ConnectionStatus.CONNECTING:
             this.emit('loading-changed', account);
+            break;
 
-        if (account.connection_status !== Tp.ConnectionStatus.CONNECTED)
-            return;
+        case Tp.ConnectionStatus.CONNECTED:
+            if (!this._roomLists.has(account))
+                this._fetchRooms(account, MAX_LIST_RETRIES);
+            break;
 
-        if (this._roomLists.has(account))
-            return;
+        case Tp.ConnectionStatus.DISCONNECTED:
+            // Fetch a new list for the next connection
+            if (this._removeRoomList(account))
+                this.emit('loading-changed', account);
+            break;
+        }
+    }
 
-        const roomList = new Tp.RoomList({account});
-        roomList.connect('got-room', this._onGotRoom.bind(this));
-        roomList.connect('notify::listing', this._onListingChanged.bind(this));
-        this._roomLists.set(account, {list: roomList, rooms: []});
+    async _fetchRooms(account, retries) {
+        const list = new Tp.RoomList({account});
+        list.connect('got-room', this._onGotRoom.bind(this));
+        list.connect('notify::listing', this._onListingChanged.bind(this));
+        this._roomLists.set(account, {list, retries, rooms: [], retryId: 0});
 
         try {
-            await roomList.init_async(GLib.PRIORITY_DEFAULT, null);
-            roomList.start();
+            await list.init_async(GLib.PRIORITY_DEFAULT, null);
+            if (this._getRoomList(list))
+                list.start();
         } catch {
-            this._roomLists.delete(account);
+            if (this._getRoomList(list))
+                this._roomLists.delete(account);
         }
     }
 
     _onAccountRemoved(mon, account) {
+        this._removeRoomList(account);
+    }
+
+    _removeRoomList(account) {
         const roomList = this._roomLists.get(account);
         if (!roomList)
-            return;
+            return false;
 
-        roomList.list.run_dispose();
         this._roomLists.delete(account);
+        if (roomList.retryId)
+            GLib.source_remove(roomList.retryId);
+        roomList.list.run_dispose();
+        return true;
+    }
+
+    _getRoomList(list) {
+        // Ignore lists that have been replaced or removed
+        const roomList = this._roomLists.get(list.account);
+        return roomList?.list === list ? roomList : null;
     }
 
     _onGotRoom(list, roomInfo) {
-        const roomList = this._roomLists.get(list.account);
-        if (!roomList)
-            return;
-        roomList.rooms.push(roomInfo);
+        this._getRoomList(list)?.rooms.push(roomInfo);
     }
 
     _onListingChanged(list) {
+        const roomList = this._getRoomList(list);
+        if (!roomList)
+            return;
+
+        if (!list.listing && roomList.rooms.some(_isFakeRoom)) {
+            roomList.rooms = [];
+
+            if (roomList.retries > 0)
+                this._scheduleRetry(list.account, roomList);
+        }
+
         this.emit('loading-changed', list.account);
+    }
+
+    _scheduleRetry(account, roomList) {
+        roomList.retryId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, LIST_RETRY_TIME, () => {
+            roomList.retryId = 0;
+            this._removeRoomList(account);
+            this._fetchRooms(account, roomList.retries - 1);
+            return GLib.SOURCE_REMOVE;
+        });
     }
 }
 Signals.addSignalMethods(ServerRoomManager.prototype);
